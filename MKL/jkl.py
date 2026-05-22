@@ -8,18 +8,26 @@ import time
 import jmespath
 from subp import live_run
 
+class Platform:
+    """Represents a Kubernetes platform/cluster."""
+    def __init__(self, name):
+        self.name = name
+
 class Namespace:
     GET_NAME= "namespace"
     def __init__(self, platform, basename, test_name, test_id, name="") -> None:
+        if not isinstance(platform, Platform):
+            raise ValueError("platform must be a Platform instance")
+        
         self.platform = platform
         self.test_id = test_id
         self.short_id = test_id[:4]
 
         if name == "":
-            name = f"{platform}-{test_name}-{basename}-{self.short_id}"
+            name = f"{platform.name}-{test_name}-{basename}-{self.short_id}"
         self.name = name
 
-        kubectl ("", f"apply", platform=platform, file_contents=f"""
+        kubectl(platform, f"apply", file_contents=f"""
             apiVersion: v1
             kind: Namespace
             metadata:
@@ -28,34 +36,6 @@ class Namespace:
                     skupper.test.id: {test_id}
                     skupper.test.short_id: {self.short_id}
         """)
-    
-    @staticmethod
-    def get_plat_ns(namespace, platform=None):
-        """
-        Extract platform and namespace string from input.
-        
-        Args:
-            namespace: Either a string namespace name or a Namespace instance
-            platform: Platform name (required if namespace is a string, ignored if namespace is Namespace instance)
-        
-        Returns:
-            tuple: (platform_str, namespace_str)
-        
-        Raises:
-            ValueError: If neither Namespace instance nor (string namespace + platform) is provided
-        """
-        if isinstance(namespace, Namespace):
-            platform_str = namespace.platform
-            namespace_str = namespace.name
-        elif isinstance(namespace, str):
-            if platform is None:
-                raise ValueError("platform parameter is required when namespace is a string")
-            platform_str = platform
-            namespace_str = namespace
-        else:
-            raise ValueError("namespace must be either a string or a Namespace instance")
-        
-        return platform_str, namespace_str
 
 def verify_env (targets):
     """
@@ -71,14 +51,13 @@ def verify_env (targets):
             raise Exception (f"Variable {t} is not set on the environment")
         print (f"Platform: {t}")
 
-def kubectl (namespace, command, platform=None, file_contents="", marker="EOF", print_command="always", print_output="always"):
+def kubectl(target, command, file_contents="", marker="EOF", print_command="always", print_output="always"):
     """
-    Execute kubectl command with flexible namespace/platform handling.
+    Execute kubectl command using a Platform or Namespace instance.
     
     Args:
-        namespace: Either a string namespace name or a Namespace instance
+        target: Either a Platform instance (for cluster-level operations) or a Namespace instance
         command: The kubectl command to execute
-        platform: Platform name (required if namespace is a string, ignored if namespace is Namespace instance)
         file_contents: Optional file contents to pipe to kubectl
         marker: EOF marker for heredoc
         print_command: When to print command ("always", "error", "never")
@@ -88,10 +67,17 @@ def kubectl (namespace, command, platform=None, file_contents="", marker="EOF", 
         tuple: (stdout, stderr, returncode)
     
     Raises:
-        ValueError: If neither Namespace instance nor (string namespace + platform) is provided
+        ValueError: If target is not a Platform or Namespace instance
     """
-    # Extract platform and namespace string based on input type
-    platform_str, namespace_str = Namespace.get_plat_ns(namespace, platform)
+    # Extract platform and namespace based on target type
+    if isinstance(target, Namespace):
+        platform_str = target.platform.name
+        namespace_str = target.name
+    elif isinstance(target, Platform):
+        platform_str = target.name
+        namespace_str = ""
+    else:
+        raise ValueError("target must be either a Platform or Namespace instance")
     
     # Build kubectl command
     cmd = f"kubectl --kubeconfig ${platform_str}"
@@ -110,26 +96,37 @@ def kubectl (namespace, command, platform=None, file_contents="", marker="EOF", 
     return stdout, stderr, returncode
 
 
-def check_ns (platform, namespace):
-    out, err, ret = kubectl ("", f"get ns {namespace}", platform=platform, print_command="error", print_output="error")
-    if ret!= 0:
+def check_ns(platform, namespace_name):
+    """
+    Check if a namespace exists and create it if not.
+    
+    Args:
+        platform: Platform instance
+        namespace_name: String name of the namespace to check/create
+    """
+    if not isinstance(platform, Platform):
+        raise ValueError("platform must be a Platform instance")
+    
+    out, err, ret = kubectl(platform, f"get ns {namespace_name}", print_command="error", print_output="error")
+    if ret != 0:
         if err.find("not found") != -1:
-            out, err, ret = kubectl (namespace, f"create ns {namespace}", platform=platform)
-            if ret!= 0:
-                raise Exception (f"Failed to create namespace {namespace}")
+            out, err, ret = kubectl(platform, f"create ns {namespace_name}")
+            if ret != 0:
+                raise Exception(f"Failed to create namespace {namespace_name}")
     return out, err, ret
     
 
 class Site:
     GET_NAME = "site"
 
-    def __init__ (self, namespace, platform="", name="", link_access=None):
-        platform, namespace = Namespace.get_plat_ns (namespace, platform)
-        if name == "":
-            name = f"{platform}-{namespace}"
-
+    def __init__(self, namespace, name="", link_access=None):
+        if not isinstance(namespace, Namespace):
+            raise ValueError("namespace must be a Namespace instance")
+        
         self.namespace = namespace
-        self.platform = platform
+        
+        if name == "":
+            name = f"{namespace.platform.name}-{namespace.name}"
         self.name = name
 
         site_yaml = {
@@ -137,7 +134,7 @@ class Site:
             "kind": "Site",
             "metadata": {
                 "name": name,
-                "namespace": namespace
+                "namespace": namespace.name
             }
         }
 
@@ -150,45 +147,44 @@ class Site:
             
         file_contents = yaml.safe_dump(site_yaml)
 
-        kubectl (namespace, "apply", platform=platform, file_contents=file_contents)
+        kubectl(namespace, "apply", file_contents=file_contents)
 
-    def link_to (self, to: Site):
-        grant = AccessGrant(to.namespace, "grant", platform=to.platform)
+    def link_to(self, to):
+        grant = AccessGrant(to.namespace, "grant")
         o, y = grant.wait(conditions={
             "status.conditions[? type == 'Processed'].status | [0]": "True",
         })
 
-        token = AccessToken (
-            self.namespace, 
-            "token", 
-            platform=self.platform,
-            code = y["status"]["code"],
-            ca = y["status"]["ca"],
-            url = y["status"]["url"],
+        token = AccessToken(
+            self.namespace,
+            "token",
+            code=y["status"]["code"],
+            ca=y["status"]["ca"],
+            url=y["status"]["url"],
         )
 
 class AccessGrant:
 
     GET_NAME = "accessgrant"
 
-    def __init__ (self, namespace, name, platform=""):
-        platform, namespace = Namespace.get_plat_ns (namespace, platform)
+    def __init__(self, namespace, name):
+        if not isinstance(namespace, Namespace):
+            raise ValueError("namespace must be a Namespace instance")
 
         self.namespace = namespace
         self.name = name
-        self.platform = platform
 
         file_contents = f"""
         apiVersion: skupper.io/v2alpha1
         kind: AccessGrant
         metadata:
-            namespace: {namespace}
+            namespace: {namespace.name}
             name: {name}
-"""  
-        kubectl (namespace, "apply", file_contents=file_contents, platform=platform)
+"""
+        kubectl(namespace, "apply", file_contents=file_contents)
 
-    def get (self, **kwargs):
-        return get (self.namespace, AccessGrant, self.name, self.platform, **kwargs)
+    def get(self, **kwargs):
+        return get(self.namespace, AccessGrant, self.name, **kwargs)
     
     def wait(self, delay=10, max=60, conditions=None, print_command=None, print_output=None, **kwargs):
         """
@@ -266,9 +262,11 @@ class AccessGrant:
         raise Exception(f"Max retries ({max}) reached without conditions being met")
 
 
-def get (namespace, clazz, name, platform="", print_command="always", print_output="always"):
+def get(namespace, clazz, name, print_command="always", print_output="always"):
+    if not isinstance(namespace, Namespace):
+        raise ValueError("namespace must be a Namespace instance")
     
-    out, err, ret = kubectl (namespace, f"get -o yaml {clazz.GET_NAME} {name}", platform=platform, print_command=print_command, print_output=print_output)
+    out, err, ret = kubectl(namespace, f"get -o yaml {clazz.GET_NAME} {name}", print_command=print_command, print_output=print_output)
 
     if ret != 0:
         raise Exception(f"Failed to get {clazz.GET_NAME} {name}: {err}")
@@ -279,32 +277,32 @@ def get (namespace, clazz, name, platform="", print_command="always", print_outp
 
     
 class AccessToken:
-    def __init__ (self, namespace, name, platform, code, ca, url):
-        namespace, platform = Namespace.get_plat_ns (platform, namespace)
+    def __init__(self, namespace, name, code, ca, url):
+        if not isinstance(namespace, Namespace):
+            raise ValueError("namespace must be a Namespace instance")
 
         self.namespace = namespace
         self.name = name
-        self.platform = platform
         self.code = code
         self.ca = ca
         self.url = url
 
-        fcontent = yaml.safe_dump (
+        fcontent = yaml.safe_dump(
             {
-                "apiVersion": "skupper.io/v2alpha1", 
-                "kind": "AccessToken", 
-                "metadata": 
-                    {"name": name}, 
-                "spec": 
+                "apiVersion": "skupper.io/v2alpha1",
+                "kind": "AccessToken",
+                "metadata":
+                    {"name": name},
+                "spec":
                     {
-                        "code": code, 
+                        "code": code,
                         "ca": ca,
                         "url": url,
-                    }    
+                    }
                 }
         )
         
-        kubectl (namespace, f"apply", file_contents=fcontent, platform=platform)
+        kubectl(namespace, f"apply", file_contents=fcontent)
 
         
 
