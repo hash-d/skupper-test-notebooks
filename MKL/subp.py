@@ -20,6 +20,9 @@ def live_run(cmd, print_command="always", print_output="always"):
     # Print command if print_command is "always"
     if print_command == "always":
         print(f"$ {cmd}", flush=True)
+    elif print_command == "no_heredoc":
+        no_heredoc = cmd.split("<<")[0]
+        print(f"$ {no_heredoc}", flush=True)
     
     # Execute the command with separate stdout and stderr
     process = subprocess.Popen(
@@ -87,6 +90,10 @@ def live_run(cmd, print_command="always", print_output="always"):
                     print(line, end='', flush=True)
                 else:
                     print(line, end='', file=sys.stderr, flush=True)
+            print ("$") # feedback that the command finished
+
+    if print_output == "always":
+        print ("$") # feedback that the command finished
     
     # Return stdout, stderr, and return code separately
     return ''.join(stdout_lines), ''.join(stderr_lines), process.returncode

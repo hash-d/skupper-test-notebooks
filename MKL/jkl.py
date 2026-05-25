@@ -120,10 +120,16 @@ class Namespace:
             raise ValueError("platform must be a Platform instance")
         
         self.platform = platform
+        self.basename = basename
+        self.test_name = test_name
         self.test_id = test_id
         self.short_id = test_id[:4]
+        self.tc = TestContext()
 
         if name == "":
+            # platform.name must be on the namespace name, for the case
+            # where the user is pointing two 'platforms' to the same 
+            # cluster
             name = f"{platform.name}-{test_name}-{basename}-{self.short_id}"
         self.name = name
 
@@ -135,6 +141,9 @@ class Namespace:
                 labels:
                     skupper.test.id: {test_id}
                     skupper.test.short_id: {self.short_id}
+                    skupper.test.name: {test_name}
+                    skupper.test.basename: {basename}
+                    skupper.test.platform: {platform.name}
         """)
 
 def verify_env (targets):
@@ -292,8 +301,115 @@ class AccessToken(Resource):
                     }
                 }
         )
-        
         kubectl(target, f"apply", file_contents=fcontent)
 
+
+class TestContext:
+    """
+    A context class that proxies access to an internal dictionary.
+    
+    Supports both dictionary-style access (context['key']) and
+    attribute-style access (context.key), with preference given to
+    actual class attributes over dictionary items.
+    """
+    
+    def __init__(self):
+        """Initialize with an empty internal dictionary."""
+        # Use object.__setattr__ to avoid triggering our custom __setattr__
+        object.__setattr__(self, '_data', {})
+    
+    def __getitem__(self, key):
+        """Dictionary-style getter: context['key']"""
+        return self._data[key]
+    
+    def __setitem__(self, key, value):
+        """Dictionary-style setter: context['key'] = value"""
+        self._data[key] = value
+    
+    def __delitem__(self, key):
+        """Dictionary-style deleter: del context['key']"""
+        del self._data[key]
+    
+    def __contains__(self, key):
+        """Support 'in' operator: 'key' in context"""
+        return key in self._data
+    
+    def __iter__(self):
+        """Support iteration: for key in context"""
+        return iter(self._data)
+    
+    def __len__(self):
+        """Support len(): len(context)"""
+        return len(self._data)
+    
+    def keys(self):
+        """Return dictionary keys view"""
+        return self._data.keys()
+    
+    def values(self):
+        """Return dictionary values view"""
+        return self._data.values()
+    
+    def items(self):
+        """Return dictionary items view"""
+        return self._data.items()
+    
+    def get(self, key, default=None):
+        """Get value with optional default"""
+        return self._data.get(key, default)
+    
+    def pop(self, key, *args):
+        """Remove and return value for key"""
+        return self._data.pop(key, *args)
+    
+    def clear(self):
+        """Remove all items"""
+        self._data.clear()
+    
+    def update(self, *args, **kwargs):
+        """Update dictionary with items from another dict or iterable"""
+        self._data.update(*args, **kwargs)
+    
+    def setdefault(self, key, default=None):
+        """Set default value if key doesn't exist"""
+        return self._data.setdefault(key, default)
+    
+    def __getattr__(self, name):
+        """
+        Attribute-style getter: context.key
         
+        This is only called when the attribute doesn't exist on the instance.
+        Actual attributes (like __class__, _data, etc.) are handled normally.
+        """
+        try:
+            return self._data[name]
+        except KeyError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+    
+    def __setattr__(self, name, value):
+        """
+        Attribute-style setter: context.key = value
+        
+        Special handling for _data to set it as a real attribute.
+        All other attributes are stored in the internal dictionary.
+        """
+        if name == '_data':
+            # Set _data as a real attribute
+            object.__setattr__(self, name, value)
+        else:
+            # Store everything else in the dictionary
+            self._data[name] = value
+    
+    def __delattr__(self, name):
+        """Attribute-style deleter: del context.key"""
+        if name == '_data':
+            raise AttributeError("Cannot delete '_data' attribute")
+        try:
+            del self._data[name]
+        except KeyError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+    
+    def __repr__(self):
+        """String representation showing the internal dictionary."""
+        return f"{type(self).__name__}({self._data!r})"
 
