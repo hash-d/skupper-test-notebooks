@@ -10,6 +10,7 @@ class StatefulGetBack:
         self.image = image  
     
         stateful = f"""
+            ---
             apiVersion: apps/v1
             kind: StatefulSet
             metadata:
@@ -81,5 +82,38 @@ class StatefulGetBack:
                             periodSeconds: 5
                             timeoutSeconds: 2
                             failureThreshold: 2
+            ---
+            apiVersion: v1
+            kind: Service
+            metadata:
+                name: get-back-dashboard
+            spec:
+                selector:
+                    statefulset.kubernetes.io/pod-name: {role}-0
+                ports:
+                    - port: 9093
+                      targetPort: 9093
+            ---
+            apiVersion: route.openshift.io/v1
+            kind: Route
+            metadata:
+                name: get-back-dashboard
+            spec:
+                to:
+                    kind: Service
+                    name: get-back-dashboard
+                port:
+                    targetPort: 9093
 """
         jkl.kubectl(target, "apply", file_contents=stateful, print_output="error", print_command="no_heredoc")
+        out, as_yaml = jkl.KubeResource(
+            target, 
+            "route", 
+            "get-back-dashboard",
+        ).wait(
+            conditions = {
+                "status.ingress[0].conditions[? type == 'Admitted'].status | [0]": "True",
+            }
+        )
+        #self.route = 
+

@@ -6,6 +6,7 @@ import textwrap
 import yaml
 import time
 import jmespath
+from typing import Optional
 from subp import live_run
 
 class Platform:
@@ -16,23 +17,29 @@ class Platform:
 class Resource:
     """Base class for Skupper resources with common get() and wait() functionality."""
     
-    # Subclasses must define GET_NAME class attribute
-    GET_NAME = None
+    # Subclasses must define KIND class attribute
+    KIND: Optional[str] = None
     
     # Subclasses must set these attributes in __init__
     target: 'Platform | Namespace'
     name: str
+    kind: Optional[str] = None
+    
+    def __init__(self):
+        """Initialize resource with kind from class KIND."""
+        if self.__class__.KIND is not None:
+            self.kind = self.__class__.KIND
     
     def get(self, print_command="always", print_output="always"):
         """Get the current state of this resource."""
         if not isinstance(self.target, (Platform, Namespace)):
             raise ValueError("target must be either a Platform or Namespace instance")
         
-        out, err, ret = kubectl(self.target, f"get -o yaml {self.__class__.GET_NAME} {self.name}",
+        out, err, ret = kubectl(self.target, f"get -o yaml {self.kind} {self.name}",
                                print_command=print_command, print_output=print_output)
 
         if ret != 0:
-            raise Exception(f"Failed to get {self.__class__.GET_NAME} {self.name}: {err}")
+            raise Exception(f"Failed to get {self.kind} {self.name}: {err}")
         
         as_yaml = yaml.safe_load(out)
         return out, as_yaml
@@ -114,7 +121,7 @@ class Resource:
         raise Exception(f"Max retries ({max}) reached without conditions being met")
 
 class Namespace:
-    GET_NAME= "namespace"
+    KIND = "namespace"
     def __init__(self, platform, basename, test_name, test_id, name="") -> None:
         if not isinstance(platform, Platform):
             raise ValueError("platform must be a Platform instance")
@@ -205,9 +212,10 @@ def kubectl(target, command, file_contents="", marker="EOF", print_command="alwa
     return stdout, stderr, returncode
 
 class Site(Resource):
-    GET_NAME = "site"
+    KIND = "site"
 
     def __init__(self, target, name="", link_access=None):
+        super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
         
@@ -254,9 +262,10 @@ class Site(Resource):
 
 class AccessGrant(Resource):
 
-    GET_NAME = "accessgrant"
+    KIND = "accessgrant"
 
     def __init__(self, target, name):
+        super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
 
@@ -275,9 +284,10 @@ class AccessGrant(Resource):
     
 class AccessToken(Resource):
     
-    GET_NAME = "accesstoken"
+    KIND = "accesstoken"
     
     def __init__(self, target, name, code, ca, url):
+        super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
 
@@ -302,6 +312,33 @@ class AccessToken(Resource):
                 }
         )
         kubectl(target, f"apply", file_contents=fcontent)
+
+
+class KubeResource(Resource):
+    """
+    Generic Kubernetes resource class that can represent any type of resource.
+    
+    Unlike other Resource subclasses that have a fixed KIND, KubeResource
+    accepts the kind as a parameter, making it flexible for any Kubernetes
+    resource type (deployment, statefulset, service, pod, etc.).
+    """
+    
+    def __init__(self, target: 'Platform | Namespace', kind: str, name: str):
+        """
+        Initialize a generic Kubernetes resource.
+        
+        Args:
+            target: Either a Platform (cluster-level) or Namespace instance
+            kind: The Kubernetes resource kind (e.g., 'deployment', 'service', 'pod')
+            name: The name of the resource
+        """
+        super().__init__()
+        if not isinstance(target, (Platform, Namespace)):
+            raise ValueError("target must be either a Platform or Namespace instance")
+        
+        self.target = target
+        self.kind = kind
+        self.name = name
 
 
 class TestContext:
