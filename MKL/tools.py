@@ -3,7 +3,7 @@
 import jkl
 
 class StatefulGetBack:
-    def __init__(self, target: jkl.Namespace, role, image="quay.io/pwright/getback:latest"):
+    def __init__(self, target: jkl.Namespace, role, image="quay.io/pwright/getback:latest", connector=True):
 
         self.target = target
         self.role = role
@@ -115,5 +115,14 @@ class StatefulGetBack:
                 "status.ingress[0].conditions[? type == 'Admitted'].status | [0]": "True",
             }
         )
-        #self.route = 
+        self.route = as_yaml["status"]["ingress"][0]["host"]
+
+        if connector:
+            jkl.Connector(
+                target, 
+                f"{role}", 
+                9092, 
+                selector="app=getback"
+            )
+            # No wait here; if no listeners, it won't get in Ready
 

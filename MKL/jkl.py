@@ -167,7 +167,7 @@ def verify_env (targets):
             raise Exception (f"Variable {t} is not set on the environment")
         print (f"Platform: {t}")
 
-def kubectl(target, command, file_contents="", marker="EOF", print_command="always", print_output="always"):
+def kubectl(target, command, file_contents="", marker="EOF", print_command="always", print_output="always", checked=True):
     """
     Execute kubectl command using a Platform or Namespace instance.
     
@@ -209,6 +209,8 @@ def kubectl(target, command, file_contents="", marker="EOF", print_command="alwa
     
     # Execute the command and capture output in real-time
     stdout, stderr, returncode = live_run(cmd, print_command, print_output)
+    if checked and returncode != 0:
+        raise Exception (f"kubectl returned non-zero status {returncode}")
     return stdout, stderr, returncode
 
 class Site(Resource):
@@ -450,3 +452,74 @@ class TestContext:
         """String representation showing the internal dictionary."""
         return f"{type(self).__name__}({self._data!r})"
 
+class Connector(Resource):
+    KIND = "connector"
+
+    def __init__(self, target, name, port: int, host = None, selector = None):
+        super().__init__()
+        if not isinstance(target, Namespace):
+            raise ValueError("target must be a Namespace instance")
+        
+        self.target = target
+        
+        if name == "":
+            name = f"{target.platform.name}-{target.name}"
+        self.name = name
+
+        connector_yaml = {
+            "apiVersion": "skupper.io/v2alpha1",
+            "kind": "Connector",
+            "metadata": {
+                "name": name,
+                "namespace": target.name
+            },
+            "spec": {
+                "port": port,
+                "routingKey": f"{name}",
+                "type": "tcp",
+            }
+        }
+
+        if host is not None:
+            connector_yaml["spec"]["host"] = host
+        if selector is not None:
+            connector_yaml["spec"]["selector"] = selector
+        
+        file_contents = yaml.safe_dump(connector_yaml)
+
+        kubectl(target, "apply", file_contents=file_contents)
+
+class MultiKeyListener(Resource):
+    KIND = "multikeylistener"
+
+    def __init__(self, target, name, port: int, strategy):
+        super().__init__()
+        if not isinstance(target, Namespace):
+            raise ValueError("target must be a Namespace instance")
+        
+        self.target = target
+        
+        if name == "":
+            name = f"{target.platform.name}-{target.name}"
+        self.name = name
+
+        mkl_yaml = {
+            "apiVersion": "skupper.io/v2alpha1",
+            "kind": "MultiKeyListener",
+            "metadata": {
+                "name": name,
+                "namespace": target.name
+            },
+            "spec": {
+                "host": name, 
+                "port": port
+            }
+        }
+
+        spec = {}
+
+        mkl_yaml["spec"]["strategy"] = strategy
+            
+        file_contents = yaml.safe_dump(mkl_yaml)
+
+        kubectl(target, "apply", file_contents=file_contents)
