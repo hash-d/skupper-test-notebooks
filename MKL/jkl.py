@@ -44,6 +44,19 @@ class Resource:
         as_yaml = yaml.safe_load(out)
         return out, as_yaml
     
+    def delete(self, print_command="always", print_output="always"):
+        """Delete this resource from the cluster."""
+        if not isinstance(self.target, (Platform, Namespace)):
+            raise ValueError("target must be either a Platform or Namespace instance")
+        
+        out, err, ret = kubectl(self.target, f"delete {self.kind} {self.name}",
+                               print_command=print_command, print_output=print_output, checked=False)
+
+        if ret != 0:
+            raise Exception(f"Failed to delete {self.kind} {self.name}: {err}")
+        
+        return out, err, ret
+    
     def wait(self, delay=10, max=60, conditions=None, print_command=None, print_output=None, **kwargs):
         """
         Wait for conditions to be met on the resource.
@@ -216,7 +229,7 @@ def kubectl(target, command, file_contents="", marker="EOF", print_command="alwa
 class Site(Resource):
     KIND = "site"
 
-    def __init__(self, target, name="", link_access=None):
+    def __init__(self, target, name="", link_access=None, apply=True):
         super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
@@ -226,26 +239,32 @@ class Site(Resource):
         if name == "":
             name = f"{target.platform.name}-{target.name}"
         self.name = name
+        self.link_access = link_access
+        
+        if apply:
+            self.apply()
 
+    def apply(self):
+        """Apply the Site resource configuration to the cluster."""
         site_yaml = {
             "apiVersion": "skupper.io/v2alpha1",
             "kind": "Site",
             "metadata": {
-                "name": name,
-                "namespace": target.name
+                "name": self.name,
+                "namespace": self.target.name
             }
         }
 
         spec = {}
 
-        if link_access is not None:
-            spec["linkAccess"] = link_access
+        if self.link_access is not None:
+            spec["linkAccess"] = self.link_access
 
         site_yaml["spec"] = spec
             
         file_contents = yaml.safe_dump(site_yaml)
 
-        kubectl(target, "apply", file_contents=file_contents)
+        kubectl(self.target, "apply", file_contents=file_contents)
 
     def link_to(self, to):
         grant = AccessGrant(to.target, "grant")
@@ -266,29 +285,34 @@ class AccessGrant(Resource):
 
     KIND = "accessgrant"
 
-    def __init__(self, target, name):
+    def __init__(self, target, name, apply=True):
         super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
 
         self.target = target
         self.name = name
+        
+        if apply:
+            self.apply()
 
+    def apply(self):
+        """Apply the AccessGrant resource configuration to the cluster."""
         file_contents = f"""
         apiVersion: skupper.io/v2alpha1
         kind: AccessGrant
         metadata:
-            namespace: {target.name}
-            name: {name}
+            namespace: {self.target.name}
+            name: {self.name}
 """
-        kubectl(target, "apply", file_contents=file_contents)
+        kubectl(self.target, "apply", file_contents=file_contents)
 
     
 class AccessToken(Resource):
     
     KIND = "accesstoken"
     
-    def __init__(self, target, name, code, ca, url):
+    def __init__(self, target, name, code, ca, url, apply=True):
         super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
@@ -298,22 +322,27 @@ class AccessToken(Resource):
         self.code = code
         self.ca = ca
         self.url = url
+        
+        if apply:
+            self.apply()
 
+    def apply(self):
+        """Apply the AccessToken resource configuration to the cluster."""
         fcontent = yaml.safe_dump(
             {
                 "apiVersion": "skupper.io/v2alpha1",
                 "kind": "AccessToken",
                 "metadata":
-                    {"name": name},
+                    {"name": self.name},
                 "spec":
                     {
-                        "code": code,
-                        "ca": ca,
-                        "url": url,
+                        "code": self.code,
+                        "ca": self.ca,
+                        "url": self.url,
                     }
                 }
         )
-        kubectl(target, f"apply", file_contents=fcontent)
+        kubectl(self.target, f"apply", file_contents=fcontent)
 
 
 class KubeResource(Resource):
@@ -455,7 +484,7 @@ class TestContext:
 class Connector(Resource):
     KIND = "connector"
 
-    def __init__(self, target, name, port: int, host = None, selector = None):
+    def __init__(self, target, name, port: int, host = None, selector = None, apply=True):
         super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
@@ -465,34 +494,42 @@ class Connector(Resource):
         if name == "":
             name = f"{target.platform.name}-{target.name}"
         self.name = name
+        self.port = port
+        self.host = host
+        self.selector = selector
+        
+        if apply:
+            self.apply()
 
+    def apply(self):
+        """Apply the Connector resource configuration to the cluster."""
         connector_yaml = {
             "apiVersion": "skupper.io/v2alpha1",
             "kind": "Connector",
             "metadata": {
-                "name": name,
-                "namespace": target.name
+                "name": self.name,
+                "namespace": self.target.name
             },
             "spec": {
-                "port": port,
-                "routingKey": f"{name}",
+                "port": self.port,
+                "routingKey": f"{self.name}",
                 "type": "tcp",
             }
         }
 
-        if host is not None:
-            connector_yaml["spec"]["host"] = host
-        if selector is not None:
-            connector_yaml["spec"]["selector"] = selector
+        if self.host is not None:
+            connector_yaml["spec"]["host"] = self.host
+        if self.selector is not None:
+            connector_yaml["spec"]["selector"] = self.selector
         
         file_contents = yaml.safe_dump(connector_yaml)
 
-        kubectl(target, "apply", file_contents=file_contents)
+        kubectl(self.target, "apply", file_contents=file_contents)
 
 class MultiKeyListener(Resource):
     KIND = "multikeylistener"
 
-    def __init__(self, target, name, port: int, strategy):
+    def __init__(self, target, name, port: int, strategy, apply=True):
         super().__init__()
         if not isinstance(target, Namespace):
             raise ValueError("target must be a Namespace instance")
@@ -502,24 +539,31 @@ class MultiKeyListener(Resource):
         if name == "":
             name = f"{target.platform.name}-{target.name}"
         self.name = name
+        self.port = port
+        self.strategy = strategy
+        
+        if apply:
+            self.apply()
 
+    def apply(self):
+        """Apply the MultiKeyListener resource configuration to the cluster."""
         mkl_yaml = {
             "apiVersion": "skupper.io/v2alpha1",
             "kind": "MultiKeyListener",
             "metadata": {
-                "name": name,
-                "namespace": target.name
+                "name": self.name,
+                "namespace": self.target.name
             },
             "spec": {
-                "host": name, 
-                "port": port
+                "host": self.name,
+                "port": self.port
             }
         }
 
         spec = {}
 
-        mkl_yaml["spec"]["strategy"] = strategy
+        mkl_yaml["spec"]["strategy"] = self.strategy
             
         file_contents = yaml.safe_dump(mkl_yaml)
 
-        kubectl(target, "apply", file_contents=file_contents)
+        kubectl(self.target, "apply", file_contents=file_contents)
